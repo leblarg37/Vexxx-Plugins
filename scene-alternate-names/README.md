@@ -64,6 +64,15 @@ Alternate titles can also be filtered without this plugin's search augmentation 
 - Custom fields store a single string, not a structured list (newlines separate entries).
 - Search uses substring matching; store both romanizations if you need both to match.
 - `PluginApi` is experimental — test after Vexxx upgrades.
+- Scene cards only show alternate titles when `custom_fields` are included in the scene query.
+
+## Troubleshooting
+
+**Scene page hangs on load**
+
+Older versions of this plugin could deadlock the UI by intercepting their own settings GraphQL request. Update to the latest plugin files, then **Settings → Plugins → Reload plugins** and hard-refresh the browser (`Ctrl+Shift+R`).
+
+If issues persist, temporarily disable the plugin from the Plugins page and report what you see in the browser console (`F12` → Console). Look for messages starting with `[scene-alternate-names]`.
 
 ## Requirements
 

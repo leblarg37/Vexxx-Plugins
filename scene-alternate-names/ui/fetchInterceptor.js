@@ -5,6 +5,8 @@
 
   const { fetch: originalFetch } = window;
 
+  window.sceneAlternateNamesOriginalFetch = originalFetch;
+
   window.sceneAlternateNamesFetchInterceptor = {
     listeners: [],
     addListener(listener) {
@@ -28,6 +30,11 @@
 
   window.fetch = async (...args) => {
     const [resource, config] = args;
+
+    if (config?.headers?.["X-SAN-Bypass"] === "1") {
+      return originalFetch(...args);
+    }
+
     const response = await originalFetch(...args);
 
     const contentType = response.headers.get("content-type");

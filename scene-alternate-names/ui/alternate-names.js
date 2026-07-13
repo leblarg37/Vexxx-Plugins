@@ -2,6 +2,7 @@
   const FIELD_KEY = "alternate_titles";
   const PLUGIN_ID = "scene-alternate-names";
   const MIN_GLOBAL_SEARCH_LENGTH = 2;
+  const LOG_PREFIX = "[scene-alternate-names]";
 
   const DEFAULT_SETTINGS = {
     showOnCards: false,
@@ -114,6 +115,16 @@
   let settingsLoaded = false;
   let settingsPromise = null;
 
+  function pluginFetch(url, options) {
+    const fetchImpl =
+      window.sceneAlternateNamesOriginalFetch ?? window.fetch.bind(window);
+    const headers = {
+      ...(options?.headers ?? {}),
+      "X-SAN-Bypass": "1",
+    };
+    return fetchImpl(url, { ...options, headers });
+  }
+
   function waitForPluginApi(callback) {
     if (window.PluginApi) {
       callback(window.PluginApi);
@@ -166,7 +177,7 @@
 
     settingsPromise = (async () => {
       try {
-        const response = await fetch("/graphql", {
+        const response = await pluginFetch("/graphql", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -182,7 +193,7 @@
           searchGlobal: pluginSettings.searchGlobal !== false,
         };
       } catch (error) {
-        console.warn("[scene-alternate-names] Failed to load settings", error);
+        console.warn(`${LOG_PREFIX} Failed to load settings`, error);
         settingsCache = { ...DEFAULT_SETTINGS };
       } finally {
         settingsLoaded = true;
@@ -191,10 +202,6 @@
     })();
 
     return settingsPromise;
-  }
-
-  async function getSettings() {
-    return loadSettings();
   }
 
   function extractSearchContext(requestInfo) {
@@ -212,12 +219,8 @@
 
     const operationName = parsed.operationName ?? "";
     const variables = parsed.variables ?? {};
-    const query = parsed.query ?? "";
 
-    if (
-      operationName === "GlobalSearch" ||
-      query.includes("query GlobalSearch")
-    ) {
+    if (operationName === "GlobalSearch") {
       const term = variables.term;
       if (term && String(term).trim().length >= MIN_GLOBAL_SEARCH_LENGTH) {
         return {
@@ -229,7 +232,7 @@
       }
     }
 
-    if (operationName.includes("FindScenes") || query.includes("findScenes")) {
+    if (operationName === "FindScenes") {
       const q = variables.filter?.q;
       if (q && String(q).trim()) {
         return {
@@ -269,7 +272,7 @@
   }
 
   async function fetchAliasScenes(term, perPage, page) {
-    const response = await fetch("/graphql", {
+    const response = await pluginFetch("/graphql", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
@@ -284,17 +287,35 @@
     });
 
     const json = await response.json();
+    if (json?.errors?.length) {
+      console.warn(`${LOG_PREFIX} Alias search failed`, json.errors);
+      return [];
+    }
     return json?.data?.findScenes?.scenes ?? [];
   }
 
+  function cloneJsonResponse(response, json) {
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(JSON.stringify(json), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
   async function augmentGraphqlResponse(requestInfo, response) {
-    const settings = await getSettings();
     const context = extractSearchContext(requestInfo);
     if (!context) {
       return response;
     }
-    if (context.type === "global" && !settings.searchGlobal) {
-      return response;
+
+    if (context.type === "global") {
+      const settings = await loadSettings();
+      if (!settings.searchGlobal) {
+        return response;
+      }
     }
 
     try {
@@ -327,13 +348,9 @@
         return response;
       }
 
-      return new Response(JSON.stringify(json), {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
+      return cloneJsonResponse(response, json);
     } catch (error) {
-      console.warn("[scene-alternate-names] Search augmentation failed", error);
+      console.warn(`${LOG_PREFIX} Search augmentation failed`, error);
       return response;
     }
   }
@@ -349,31 +366,19 @@
     );
   }
 
-  function createAlternateTitlesDisplay(React, aliases) {
-    if (!aliases.length) {
-      return null;
+  function safePatch(patch, type, component, handler) {
+    try {
+      patch[type](component, (...args) => {
+        try {
+          return handler(...args);
+        } catch (error) {
+          console.error(`${LOG_PREFIX} Patch error in ${component}`, error);
+          return args[args.length - 1];
+        }
+      });
+    } catch (error) {
+      console.error(`${LOG_PREFIX} Failed to register ${component} patch`, error);
     }
-
-    return React.createElement(
-      "div",
-      { className: "san-alternate-titles__display" },
-      React.createElement(
-        "div",
-        { className: "san-alternate-titles__display-title" },
-        "Alternate Titles"
-      ),
-      React.createElement(
-        "ul",
-        { className: "san-alternate-titles__list" },
-        aliases.map((alias) =>
-          React.createElement(
-            "li",
-            { key: alias, className: "san-alternate-titles__list-item" },
-            alias
-          )
-        )
-      )
-    );
   }
 
   function registerUiPatches(PluginApi) {
@@ -411,61 +416,34 @@
       );
     }
 
-    function SceneAlternateTitlePlacement({ sceneId, headerBlock, children }) {
-      const hostRef = React.useRef(null);
-
-      React.useEffect(() => {
-        const host = hostRef.current;
-        if (!host) {
-          return undefined;
-        }
-
-        const placeNearTitle = () => {
-          const title =
-            document.querySelector(".scene-head h1") ||
-            document.querySelector(".scene-head h2") ||
-            document.querySelector(".scene-head .MuiTypography-root") ||
-            document.querySelector("h1.scene-title");
-
-          if (!title || !title.parentElement || !host) {
-            return false;
-          }
-
-          host.style.display = "";
-          if (host.previousElementSibling !== title) {
-            title.insertAdjacentElement("afterend", host);
-          }
-          return true;
-        };
-
-        if (!placeNearTitle()) {
-          const timer = window.setInterval(() => {
-            if (placeNearTitle()) {
-              window.clearInterval(timer);
-            }
-          }, 250);
-          return () => window.clearInterval(timer);
-        }
-
-        return undefined;
-      }, [sceneId]);
+    function AlternateTitlesDisplay({ aliases }) {
+      if (!aliases.length) {
+        return null;
+      }
 
       return React.createElement(
-        React.Fragment,
-        null,
-        children,
+        "div",
+        { className: "san-alternate-titles__display" },
         React.createElement(
           "div",
-          {
-            ref: hostRef,
-            style: { display: "none" },
-          },
-          headerBlock
+          { className: "san-alternate-titles__display-title" },
+          "Alternate Titles"
+        ),
+        React.createElement(
+          "ul",
+          { className: "san-alternate-titles__list" },
+          aliases.map((alias) =>
+            React.createElement(
+              "li",
+              { key: alias, className: "san-alternate-titles__list-item" },
+              alias
+            )
+          )
         )
       );
     }
 
-    patch.before("CustomFieldsInput", (props) => {
+    safePatch(patch, "before", "CustomFieldsInput", (props) => {
       const values = props?.values ?? {};
       return [
         {
@@ -475,7 +453,7 @@
       ];
     });
 
-    patch.after("CustomFieldsInput", (props, result) => {
+    safePatch(patch, "after", "CustomFieldsInput", (props, result) => {
       const values = props?.values ?? {};
       const onChange = props?.onChange;
       if (typeof onChange !== "function") {
@@ -505,7 +483,7 @@
       );
     });
 
-    patch.before("CustomFields", (props) => {
+    safePatch(patch, "before", "CustomFields", (props) => {
       const values = props?.values ?? {};
       return [
         {
@@ -515,18 +493,22 @@
       ];
     });
 
-    patch.after("CustomFields", (props, result) => {
+    safePatch(patch, "after", "CustomFields", (props, result) => {
       const values = props?.values ?? {};
       const aliases = parseAliases(getAliasesFromValues(values));
-      const display = createAlternateTitlesDisplay(React, aliases);
-      if (!display) {
+      if (!aliases.length) {
         return result;
       }
 
-      return React.createElement(React.Fragment, null, display, result);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(AlternateTitlesDisplay, { aliases }),
+        result
+      );
     });
 
-    patch.after("SceneCard.Details", (props, result) => {
+    safePatch(patch, "after", "SceneCard.Details", (props, result) => {
       if (!settingsCache.showOnCards) {
         return result;
       }
@@ -552,31 +534,16 @@
       );
     });
 
-    patch.after("ScenePage", (props, result) => {
-      const scene = props?.scene;
-      const aliases = parseAliases(scene?.custom_fields?.[FIELD_KEY]);
+    safePatch(patch, "after", "SceneFileInfoPanel", (props, result) => {
+      const aliases = parseAliases(props?.scene?.custom_fields?.[FIELD_KEY]);
       if (!aliases.length) {
         return result;
       }
 
-      const headerBlock = React.createElement(
-        "div",
-        {
-          className: "san-alternate-titles__header-block",
-          "data-san-scene-id": scene.id,
-        },
-        aliases.map((alias) =>
-          React.createElement(
-            "div",
-            { key: alias, className: "san-alternate-titles__header-line" },
-            alias
-          )
-        )
-      );
-
       return React.createElement(
-        SceneAlternateTitlePlacement,
-        { sceneId: scene.id, headerBlock },
+        React.Fragment,
+        null,
+        React.createElement(AlternateTitlesDisplay, { aliases }),
         result
       );
     });
@@ -587,7 +554,7 @@
     waitForPluginApi((PluginApi) => {
       registerUiPatches(PluginApi);
       loadSettings();
-      console.info("[scene-alternate-names] Plugin loaded");
+      console.info(`${LOG_PREFIX} Plugin loaded`);
     });
   }
 
