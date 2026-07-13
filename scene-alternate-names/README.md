@@ -39,11 +39,11 @@ Configure under **Settings → Plugins → Scene Alternate Names**:
 ## Usage
 
 1. Open any scene.
-2. In the tab area (above Details / Queue / Edit tabs), find the **Alternate Titles** box.
+2. Below the tab row (Details / Queue / Edit), find the **Alternate Titles** box.
 3. Enter one alternate name per line, then click **Save Alternate Titles**.
 4. Search for any stored alternate name from the Scenes page or Cmd+K global search.
 
-> **Note for Vexxx users:** Vexxx's scene edit form does not include the stock Stash custom-fields UI, so this plugin provides its own editor on the scene page instead of inside the Edit tab.
+> **Note for Vexxx users:** The plugin injects its editor with plain DOM (no React patches) for compatibility with Vexxx's UI. It does not appear inside the Edit tab form.
 
 ## Advanced filtering
 
