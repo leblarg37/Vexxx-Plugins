@@ -43,7 +43,11 @@ Configure under **Settings → Plugins → Scene Alternate Names**:
 3. Enter one alternate name per line, then click **Save Alternate Titles**.
 4. Search for any stored alternate name from the Scenes page or Cmd+K global search.
 
-> **Note for Vexxx users:** The plugin injects its editor with plain DOM (no React patches) for compatibility with Vexxx's UI. It does not appear inside the Edit tab form.
+> **Note for Vexxx users:** The editor appears above the tab panels (Details / Queue / Edit) on every scene page. It uses Vexxx's supported `ScenePage.TabContent` patch API.
+
+## Deploying updates
+
+If you copied the plugin into your Vexxx config folder (e.g. `plugins/custom/scene-alternate-names`), update those files when you pull new changes from this repo — Vexxx does **not** read from the git project directory automatically. After copying, go to **Settings → Plugins → Reload plugins** and hard-refresh the browser (`Ctrl+Shift+R`).
 
 ## Advanced filtering
 
@@ -74,7 +78,9 @@ Alternate titles can also be filtered without this plugin's search augmentation 
 
 Older versions of this plugin could deadlock the UI by intercepting their own settings GraphQL request. Update to the latest plugin files, then **Settings → Plugins → Reload plugins** and hard-refresh the browser (`Ctrl+Shift+R`).
 
-If issues persist, temporarily disable the plugin from the Plugins page and report what you see in the browser console (`F12` → Console). Look for messages starting with `[scene-alternate-names]`.
+**Scene page shows "Something went wrong" (React error #31)**
+
+This usually means an outdated plugin build is still loaded. Ensure `alternate-names.js` uses `patch.before("ScenePage.TabContent", …)` (not `patch.after`). Copy the latest files into your Vexxx `plugins/` folder, then **Reload plugins** and hard-refresh.
 
 ## Requirements
 
