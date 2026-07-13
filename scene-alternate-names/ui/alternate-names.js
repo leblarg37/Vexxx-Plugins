@@ -3,7 +3,6 @@
   const PLUGIN_ID = "scene-alternate-names";
   const MIN_GLOBAL_SEARCH_LENGTH = 2;
   const LOG_PREFIX = "[scene-alternate-names]";
-  const PANEL_HOST_ID = "san-alternate-titles-host";
 
   const DEFAULT_SETTINGS = {
     showOnCards: false,
@@ -133,8 +132,6 @@
   let settingsCache = { ...DEFAULT_SETTINGS };
   let settingsLoaded = false;
   let settingsPromise = null;
-  let activeSceneId = null;
-  let mountTimer = null;
 
   function pluginFetch(url, options) {
     const fetchImpl =
@@ -444,203 +441,148 @@
     );
   }
 
-  function getSceneIdFromPath(pathname) {
-    const match = String(pathname || "").match(/^\/scenes\/(\d+)(?:\/|$)/);
-    return match ? match[1] : null;
-  }
+  function registerUiPatches(PluginApi) {
+    const { React, patch } = PluginApi;
 
-  function removePanel() {
-    const existing = document.getElementById(PANEL_HOST_ID);
-    if (existing) {
-      existing.remove();
+    function SceneAlternateTitlesPanel({ sceneId }) {
+      const [textValue, setTextValue] = React.useState("");
+      const [loaded, setLoaded] = React.useState(false);
+      const [saving, setSaving] = React.useState(false);
+      const [message, setMessage] = React.useState("");
+
+      React.useEffect(() => {
+        let cancelled = false;
+        setLoaded(false);
+        fetchSceneAlternateTitles(sceneId)
+          .then((loadedValue) => {
+            if (!cancelled) {
+              setTextValue(parseAliases(loadedValue).join("\n"));
+              setLoaded(true);
+              setMessage("");
+            }
+          })
+          .catch((error) => {
+            if (!cancelled) {
+              console.warn(`${LOG_PREFIX} Failed to load alternate titles`, error);
+              setLoaded(true);
+            }
+          });
+        return () => {
+          cancelled = true;
+        };
+      }, [sceneId]);
+
+      const handleSave = async () => {
+        setSaving(true);
+        setMessage("");
+        try {
+          const serialized = serializeAliases(textValue.split("\n"));
+          await saveSceneAlternateTitles(sceneId, serialized);
+          setTextValue(parseAliases(serialized).join("\n"));
+          setMessage("Alternate titles saved.");
+        } catch (error) {
+          console.error(`${LOG_PREFIX} Failed to save alternate titles`, error);
+          const errorMessage =
+            error instanceof Error
+              ? error.message
+              : "Failed to save alternate titles.";
+          setMessage(errorMessage);
+        } finally {
+          setSaving(false);
+        }
+      };
+
+      const aliases = parseAliases(textValue);
+      const statusMessage =
+        typeof message === "string" && message ? message : "";
+
+      return React.createElement(
+        "div",
+        { className: "san-alternate-titles san-scene-panel" },
+        React.createElement(
+          "label",
+          {
+            className: "san-alternate-titles__label",
+            htmlFor: `san-alternate-titles-input-${sceneId}`,
+          },
+          "Alternate Titles"
+        ),
+        React.createElement(
+          "span",
+          { className: "san-alternate-titles__hint" },
+          "One alternate name per line (e.g. English and Japanese titles)."
+        ),
+        React.createElement("textarea", {
+          id: `san-alternate-titles-input-${sceneId}`,
+          className: "san-alternate-titles__textarea",
+          value: textValue,
+          rows: Math.max(3, aliases.length + 1),
+          disabled: !loaded || saving,
+          onChange: (event) => {
+            setTextValue(event.currentTarget.value);
+            setMessage("");
+          },
+        }),
+        React.createElement(
+          "div",
+          { className: "san-alternate-titles__actions" },
+          React.createElement(
+            "button",
+            {
+              type: "button",
+              className: "san-alternate-titles__save",
+              disabled: !loaded || saving,
+              onClick: handleSave,
+            },
+            saving ? "Saving..." : "Save Alternate Titles"
+          ),
+          statusMessage
+            ? React.createElement(
+                "span",
+                { className: "san-alternate-titles__status" },
+                statusMessage
+              )
+            : null
+        )
+      );
     }
-    activeSceneId = null;
-  }
 
-  function findScenePanelMountPoint() {
-    const tabs = document.querySelector(".MuiTabs-root");
-    if (!tabs) {
-      return null;
-    }
-
-    const stickyHeader = tabs.closest(".MuiBox-root");
-    if (!stickyHeader?.parentElement) {
-      return null;
-    }
-
-    return {
-      parent: stickyHeader.parentElement,
-      before: stickyHeader.nextSibling,
-    };
-  }
-
-  function setPanelStatus(host, text) {
-    const status = host.querySelector(".san-alternate-titles__status");
-    if (!status) {
-      return;
-    }
-    status.textContent = text || "";
-  }
-
-  function setPanelBusy(host, busy) {
-    const textarea = host.querySelector("textarea");
-    const button = host.querySelector("button");
-    if (textarea) {
-      textarea.disabled = busy;
-    }
-    if (button) {
-      button.disabled = busy;
-      button.textContent = busy ? "Saving..." : "Save Alternate Titles";
-    }
-  }
-
-  async function populatePanel(host, sceneId) {
-    setPanelBusy(host, true);
-    setPanelStatus(host, "Loading...");
+    // Match Vexxx's official plugin example: patch.before on ScenePage.TabContent.
     try {
-      const value = await fetchSceneAlternateTitles(sceneId);
-      const textarea = host.querySelector("textarea");
-      if (textarea) {
-        textarea.value = parseAliases(value).join("\n");
-      }
-      setPanelStatus(host, "");
+      patch.before("ScenePage.TabContent", (props) => {
+        const sceneId = props?.scene?.id;
+        if (!sceneId) {
+          return [props];
+        }
+
+        return [
+          {
+            children: React.createElement(
+              React.Fragment,
+              null,
+              React.createElement(SceneAlternateTitlesPanel, {
+                key: "scene-alternate-names-panel",
+                sceneId: String(sceneId),
+              }),
+              props.children
+            ),
+          },
+        ];
+      });
     } catch (error) {
-      console.warn(`${LOG_PREFIX} Failed to load alternate titles`, error);
-      setPanelStatus(host, "Failed to load alternate titles.");
-    } finally {
-      setPanelBusy(host, false);
+      console.error(
+        `${LOG_PREFIX} Failed to register ScenePage.TabContent patch`,
+        error
+      );
     }
-  }
-
-  function buildPanel(sceneId) {
-    const host = document.createElement("div");
-    host.id = PANEL_HOST_ID;
-    host.className = "san-alternate-titles san-scene-panel";
-    host.dataset.sceneId = String(sceneId);
-
-    const label = document.createElement("label");
-    label.className = "san-alternate-titles__label";
-    label.htmlFor = `san-alternate-titles-input-${sceneId}`;
-    label.textContent = "Alternate Titles";
-
-    const hint = document.createElement("span");
-    hint.className = "san-alternate-titles__hint";
-    hint.textContent =
-      "One alternate name per line (e.g. English and Japanese titles).";
-
-    const textarea = document.createElement("textarea");
-    textarea.id = `san-alternate-titles-input-${sceneId}`;
-    textarea.className = "san-alternate-titles__textarea";
-    textarea.rows = 3;
-
-    const actions = document.createElement("div");
-    actions.className = "san-alternate-titles__actions";
-
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "san-alternate-titles__save";
-    button.textContent = "Save Alternate Titles";
-
-    const status = document.createElement("span");
-    status.className = "san-alternate-titles__status";
-
-    button.addEventListener("click", async () => {
-      setPanelBusy(host, true);
-      setPanelStatus(host, "");
-      try {
-        const serialized = serializeAliases(textarea.value.split("\n"));
-        await saveSceneAlternateTitles(sceneId, serialized);
-        textarea.value = parseAliases(serialized).join("\n");
-        setPanelStatus(host, "Alternate titles saved.");
-      } catch (error) {
-        console.error(`${LOG_PREFIX} Failed to save alternate titles`, error);
-        setPanelStatus(host, error.message || "Failed to save alternate titles.");
-      } finally {
-        setPanelBusy(host, false);
-      }
-    });
-
-    actions.appendChild(button);
-    actions.appendChild(status);
-
-    host.appendChild(label);
-    host.appendChild(hint);
-    host.appendChild(textarea);
-    host.appendChild(actions);
-
-    return host;
-  }
-
-  function mountPanel(sceneId) {
-    if (!sceneId) {
-      removePanel();
-      return true;
-    }
-
-    if (activeSceneId === sceneId && document.getElementById(PANEL_HOST_ID)) {
-      return true;
-    }
-
-    removePanel();
-
-    const mountPoint = findScenePanelMountPoint();
-    if (!mountPoint) {
-      return false;
-    }
-
-    const host = buildPanel(sceneId);
-    if (mountPoint.before) {
-      mountPoint.parent.insertBefore(host, mountPoint.before);
-    } else {
-      mountPoint.parent.appendChild(host);
-    }
-
-    activeSceneId = sceneId;
-    populatePanel(host, sceneId);
-    return true;
-  }
-
-  function schedulePanelMount(sceneId) {
-    if (mountTimer) {
-      window.clearInterval(mountTimer);
-      mountTimer = null;
-    }
-
-    if (!sceneId) {
-      removePanel();
-      return;
-    }
-
-    let attempts = 0;
-    mountTimer = window.setInterval(() => {
-      attempts += 1;
-      if (mountPanel(sceneId) || attempts >= 40) {
-        window.clearInterval(mountTimer);
-        mountTimer = null;
-      }
-    }, 250);
-  }
-
-  function registerScenePageUi(PluginApi) {
-    const handleLocation = (pathname) => {
-      const sceneId = getSceneIdFromPath(pathname);
-      schedulePanelMount(sceneId);
-    };
-
-    PluginApi.Event.addEventListener("stash:location", (event) => {
-      const pathname = event?.detail?.data?.location?.pathname;
-      handleLocation(pathname);
-    });
-
-    handleLocation(window.location.pathname);
   }
 
   function init() {
     registerSearchAugmentation();
     waitForPluginApi((PluginApi) => {
-      registerScenePageUi(PluginApi);
+      registerUiPatches(PluginApi);
       loadSettings();
-      console.info(`${LOG_PREFIX} Plugin loaded (DOM UI)`);
+      console.info(`${LOG_PREFIX} Plugin loaded`);
     });
   }
 
