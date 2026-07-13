@@ -111,6 +111,24 @@
     }
   `;
 
+  const SCENE_CUSTOM_FIELDS_QUERY = `
+    query SceneAlternateTitlesById($id: ID!) {
+      findScene(id: $id) {
+        id
+        custom_fields
+      }
+    }
+  `;
+
+  const SCENE_UPDATE_MUTATION = `
+    mutation SceneAlternateTitlesUpdate($input: SceneUpdateInput!) {
+      sceneUpdate(input: $input) {
+        id
+        custom_fields
+      }
+    }
+  `;
+
   let settingsCache = { ...DEFAULT_SETTINGS };
   let settingsLoaded = false;
   let settingsPromise = null;
@@ -133,11 +151,25 @@
     window.setTimeout(() => waitForPluginApi(callback), 100);
   }
 
+  function normalizeAliasValue(value) {
+    if (value === null || value === undefined) {
+      return "";
+    }
+    if (typeof value === "string") {
+      return value;
+    }
+    if (typeof value === "number" || typeof value === "boolean") {
+      return String(value);
+    }
+    return "";
+  }
+
   function parseAliases(value) {
-    if (value === null || value === undefined || value === "") {
+    const normalized = normalizeAliasValue(value);
+    if (!normalized) {
       return [];
     }
-    return String(value)
+    return normalized
       .replace(/\r\n/g, "\n")
       .split("\n")
       .map((line) => line.trim())
@@ -151,20 +183,17 @@
       .join("\n");
   }
 
-  function stripManagedField(values) {
-    if (!values || typeof values !== "object") {
-      return {};
+  function buildCustomFieldsUpdate(serialized) {
+    if (serialized) {
+      return {
+        partial: {
+          [FIELD_KEY]: serialized,
+        },
+      };
     }
-    const copy = { ...values };
-    delete copy[FIELD_KEY];
-    return copy;
-  }
-
-  function getAliasesFromValues(values) {
-    if (!values || typeof values !== "object") {
-      return "";
-    }
-    return values[FIELD_KEY] ?? "";
+    return {
+      remove: [FIELD_KEY],
+    };
   }
 
   async function loadSettings() {
@@ -202,6 +231,52 @@
     })();
 
     return settingsPromise;
+  }
+
+  async function fetchSceneAlternateTitles(sceneId) {
+    if (!sceneId) {
+      return "";
+    }
+
+    const response = await pluginFetch("/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        query: SCENE_CUSTOM_FIELDS_QUERY,
+        variables: { id: String(sceneId) },
+      }),
+    });
+
+    const json = await response.json();
+    const customFields = json?.data?.findScene?.custom_fields;
+    if (!customFields || typeof customFields !== "object") {
+      return "";
+    }
+    return normalizeAliasValue(customFields[FIELD_KEY]);
+  }
+
+  async function saveSceneAlternateTitles(sceneId, serialized) {
+    const response = await pluginFetch("/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        query: SCENE_UPDATE_MUTATION,
+        variables: {
+          input: {
+            id: String(sceneId),
+            custom_fields: buildCustomFieldsUpdate(serialized),
+          },
+        },
+      }),
+    });
+
+    const json = await response.json();
+    if (json?.errors?.length) {
+      throw new Error(json.errors[0]?.message || "Failed to save alternate titles");
+    }
+    return json?.data?.sceneUpdate;
   }
 
   function extractSearchContext(requestInfo) {
@@ -370,9 +445,19 @@
     try {
       patch[type](component, (...args) => {
         try {
-          return handler(...args);
+          const result = handler(...args);
+          if (type === "before" && !Array.isArray(result)) {
+            console.error(
+              `${LOG_PREFIX} before patch for ${component} must return an args array`
+            );
+            return args;
+          }
+          return result;
         } catch (error) {
           console.error(`${LOG_PREFIX} Patch error in ${component}`, error);
+          if (type === "before") {
+            return args;
+          }
           return args[args.length - 1];
         }
       });
@@ -384,18 +469,61 @@
   function registerUiPatches(PluginApi) {
     const { React, patch } = PluginApi;
 
-    function AlternateTitlesEditor({ value, onChange }) {
+    function SceneAlternateTitlesPanel({ sceneId }) {
+      const [value, setValue] = React.useState("");
+      const [loaded, setLoaded] = React.useState(false);
+      const [saving, setSaving] = React.useState(false);
+      const [message, setMessage] = React.useState("");
+
+      React.useEffect(() => {
+        let cancelled = false;
+        setLoaded(false);
+        fetchSceneAlternateTitles(sceneId)
+          .then((loadedValue) => {
+            if (!cancelled) {
+              setValue(loadedValue);
+              setLoaded(true);
+              setMessage("");
+            }
+          })
+          .catch((error) => {
+            if (!cancelled) {
+              console.warn(`${LOG_PREFIX} Failed to load alternate titles`, error);
+              setLoaded(true);
+            }
+          });
+        return () => {
+          cancelled = true;
+        };
+      }, [sceneId]);
+
+      const handleSave = async () => {
+        setSaving(true);
+        setMessage("");
+        try {
+          const serialized = serializeAliases(parseAliases(value));
+          await saveSceneAlternateTitles(sceneId, serialized);
+          setValue(serialized);
+          setMessage("Alternate titles saved.");
+        } catch (error) {
+          console.error(`${LOG_PREFIX} Failed to save alternate titles`, error);
+          setMessage(error.message || "Failed to save alternate titles.");
+        } finally {
+          setSaving(false);
+        }
+      };
+
       const aliases = parseAliases(value);
       const textValue = aliases.join("\n");
 
       return React.createElement(
         "div",
-        { className: "san-alternate-titles" },
+        { className: "san-alternate-titles san-scene-panel" },
         React.createElement(
           "label",
           {
             className: "san-alternate-titles__label",
-            htmlFor: "san-alternate-titles-input",
+            htmlFor: `san-alternate-titles-input-${sceneId}`,
           },
           "Alternate Titles"
         ),
@@ -405,148 +533,60 @@
           "One alternate name per line (e.g. English and Japanese titles)."
         ),
         React.createElement("textarea", {
-          id: "san-alternate-titles-input",
+          id: `san-alternate-titles-input-${sceneId}`,
           className: "san-alternate-titles__textarea",
           value: textValue,
           rows: Math.max(3, aliases.length + 1),
+          disabled: !loaded || saving,
           onChange: (event) => {
-            onChange(serializeAliases(event.currentTarget.value.split("\n")));
+            setValue(
+              serializeAliases(event.currentTarget.value.split("\n"))
+            );
+            setMessage("");
           },
-        })
-      );
-    }
-
-    function AlternateTitlesDisplay({ aliases }) {
-      if (!aliases.length) {
-        return null;
-      }
-
-      return React.createElement(
-        "div",
-        { className: "san-alternate-titles__display" },
+        }),
         React.createElement(
           "div",
-          { className: "san-alternate-titles__display-title" },
-          "Alternate Titles"
-        ),
-        React.createElement(
-          "ul",
-          { className: "san-alternate-titles__list" },
-          aliases.map((alias) =>
-            React.createElement(
-              "li",
-              { key: alias, className: "san-alternate-titles__list-item" },
-              alias
-            )
-          )
+          { className: "san-alternate-titles__actions" },
+          React.createElement(
+            "button",
+            {
+              type: "button",
+              className: "san-alternate-titles__save",
+              disabled: !loaded || saving,
+              onClick: handleSave,
+            },
+            saving ? "Saving..." : "Save Alternate Titles"
+          ),
+          message
+            ? React.createElement(
+                "span",
+                { className: "san-alternate-titles__status" },
+                message
+              )
+            : null
         )
       );
     }
 
-    safePatch(patch, "before", "CustomFieldsInput", (props) => {
-      const values = props?.values ?? {};
-      return [
-        {
-          ...props,
-          values: stripManagedField(values),
-        },
-      ];
-    });
-
-    safePatch(patch, "after", "CustomFieldsInput", (props, result) => {
-      const values = props?.values ?? {};
-      const onChange = props?.onChange;
-      if (typeof onChange !== "function") {
+    // Vexxx does not expose SceneEditPanel / CustomFieldsInput on scenes.
+    // Inject a self-contained editor into the scene tab area instead.
+    safePatch(patch, "after", "ScenePage.TabContent", (props, result) => {
+      const sceneId = props?.scene?.id;
+      if (!sceneId) {
         return result;
       }
-
-      const currentValue = getAliasesFromValues(values);
-
-      const handleAlternateChange = (serialized) => {
-        const nextValues = { ...values };
-        if (serialized) {
-          nextValues[FIELD_KEY] = serialized;
-        } else {
-          delete nextValues[FIELD_KEY];
-        }
-        onChange(nextValues);
-      };
 
       return React.createElement(
         React.Fragment,
         null,
-        React.createElement(AlternateTitlesEditor, {
-          value: currentValue,
-          onChange: handleAlternateChange,
+        React.createElement(SceneAlternateTitlesPanel, {
+          sceneId: String(sceneId),
         }),
         result
       );
     });
 
-    safePatch(patch, "before", "CustomFields", (props) => {
-      const values = props?.values ?? {};
-      return [
-        {
-          ...props,
-          values: stripManagedField(values),
-        },
-      ];
-    });
-
-    safePatch(patch, "after", "CustomFields", (props, result) => {
-      const values = props?.values ?? {};
-      const aliases = parseAliases(getAliasesFromValues(values));
-      if (!aliases.length) {
-        return result;
-      }
-
-      return React.createElement(
-        React.Fragment,
-        null,
-        React.createElement(AlternateTitlesDisplay, { aliases }),
-        result
-      );
-    });
-
-    safePatch(patch, "after", "SceneCard.Details", (props, result) => {
-      if (!settingsCache.showOnCards) {
-        return result;
-      }
-
-      const scene = props?.scene;
-      const aliases = parseAliases(scene?.custom_fields?.[FIELD_KEY]);
-      if (!aliases.length) {
-        return result;
-      }
-
-      return React.createElement(
-        React.Fragment,
-        null,
-        result,
-        React.createElement(
-          "span",
-          {
-            className: "san-alternate-titles__card-subtitle",
-            title: aliases.join("\n"),
-          },
-          aliases[0]
-        )
-      );
-    });
-
-    safePatch(patch, "after", "SceneFileInfoPanel", (props, result) => {
-      const aliases = parseAliases(props?.scene?.custom_fields?.[FIELD_KEY]);
-      if (!aliases.length) {
-        return result;
-      }
-
-      return React.createElement(
-        React.Fragment,
-        null,
-        React.createElement(AlternateTitlesDisplay, { aliases }),
-        result
-      );
-    });
   }
 
   function init() {

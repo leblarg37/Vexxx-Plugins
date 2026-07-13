@@ -1,3 +1,34 @@
+.san-scene-panel {
+  margin: 0 0 1rem;
+  padding: 0 0.75rem;
+}
+
+.san-alternate-titles__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.san-alternate-titles__save {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border-color, #ced4da);
+  border-radius: 0.25rem;
+  background: var(--primary, #137cbd);
+  color: #fff;
+  cursor: pointer;
+}
+
+.san-alternate-titles__save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.san-alternate-titles__status {
+  font-size: 0.85rem;
+  color: var(--text-muted, #6c757d);
+}
+
 .san-alternate-titles {
   margin-bottom: 1rem;
 }
