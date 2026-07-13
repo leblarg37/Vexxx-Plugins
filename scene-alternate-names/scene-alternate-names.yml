@@ -1,0 +1,33 @@
+name: Scene Alternate Names
+description: Add searchable alternate titles for scenes (e.g. English and Japanese names).
+version: 1.0.0
+url: ""
+
+ui:
+  javascript:
+    - ui/fetchInterceptor.js
+    - ui/alternate-names.js
+  css:
+    - ui/alternate-names.css
+
+settings:
+  showOnCards:
+    displayName: Show on scene cards
+    description: Display the first alternate title under the primary title on scene cards.
+    type: BOOLEAN
+  searchGlobal:
+    displayName: Search in global search (Cmd+K)
+    description: Include alternate titles when using Vexxx global search.
+    type: BOOLEAN
+
+exec:
+  - python
+  - "{pluginDir}/python/normalize.py"
+interface: raw
+
+hooks:
+  - name: Normalize alternate titles
+    description: Normalizes alternate title formatting when a scene is created or updated.
+    triggeredBy:
+      - Scene.Update.Post
+      - Scene.Create.Post
