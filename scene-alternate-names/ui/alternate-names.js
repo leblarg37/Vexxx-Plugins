@@ -458,19 +458,20 @@
   }
 
   function findScenePanelMountPoint() {
-    const tabs = document.querySelector(".file-info-panel")?.closest(".tab-content")
-      || document.querySelector(".tab-content");
-
+    const tabs = document.querySelector(".MuiTabs-root");
     if (!tabs) {
       return null;
     }
 
-    const stickyHeader = tabs.querySelector(".MuiTabs-root")?.closest(".MuiBox-root");
-    if (stickyHeader?.parentElement === tabs) {
-      return { parent: tabs, before: stickyHeader.nextSibling };
+    const stickyHeader = tabs.closest(".MuiBox-root");
+    if (!stickyHeader?.parentElement) {
+      return null;
     }
 
-    return { parent: tabs, before: tabs.firstChild };
+    return {
+      parent: stickyHeader.parentElement,
+      before: stickyHeader.nextSibling,
+    };
   }
 
   function setPanelStatus(host, text) {
